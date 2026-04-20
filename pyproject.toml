@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "1pet"
+version = "0.1.0"
+description = "A tiny terminal pet with ASCII animation."
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+  "typer>=0.12,<1.0",
+  "rich>=13.7,<14.0",
+]
+
+[project.scripts]
+1pet = "onepet.cli:run"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

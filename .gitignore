@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+1pet-llm.local.ps1
+.1pet/
+src/1pet.egg-info/
