@@ -38,9 +38,12 @@ app = typer.Typer(
 )
 console = Console()
 PLAY_OPTIONS = ("chaos", "puzzle", "nap", "roast", "zen")
+SHORT_MEMORY_LIMIT = 8
+LONG_MEMORY_LIMIT = 12
 BUDDY_COMMANDS = "\n".join(
     [
         "s, status",
+        "m, memory",
         "f, feed [food]",
         "p, play [activity]",
         "t, talk [message]",
@@ -102,7 +105,7 @@ def _require_pet() -> Pet:
 
 def _record_memory(pet: Pet, message: str) -> None:
     pet.last_interaction = _now()
-    pet.memories = (pet.memories + [message])[-8:]
+    pet.memories = (pet.memories + [message])[-SHORT_MEMORY_LIMIT:]
 
 
 def _record_recent_chat(pet: Pet, user_message: Optional[str], reply: str, source: str) -> None:
@@ -113,7 +116,131 @@ def _record_recent_chat(pet: Pet, user_message: Optional[str], reply: str, sourc
         item = f"主人: {user_message.strip()} | {pet.name}: {snippet} [{source}]"
     else:
         item = f"{pet.name}: {snippet} [{source}]"
-    pet.recent_chats = (pet.recent_chats + [item])[-8:]
+    pet.recent_chats = (pet.recent_chats + [item])[-SHORT_MEMORY_LIMIT:]
+
+
+def _remember_unique(items: List[str], value: str, limit: int) -> List[str]:
+    normalized = value.strip()
+    if not normalized:
+        return items[-limit:]
+
+    updated = [item for item in items if item.strip() != normalized]
+    updated.append(normalized)
+    return updated[-limit:]
+
+
+def _remember_core_memory(pet: Pet, fact: str) -> None:
+    pet.core_memories = _remember_unique(pet.core_memories, fact, LONG_MEMORY_LIMIT)
+
+
+def _remember_project_memory(pet: Pet, fact: str) -> None:
+    pet.project_memories = _remember_unique(pet.project_memories, fact, LONG_MEMORY_LIMIT)
+
+
+def _clean_fact_text(value: str) -> str:
+    cleaned = value.strip().strip("，。！？!?,.:;；：\"'“”‘’")
+    if len(cleaned) > 80:
+        cleaned = cleaned[:77] + "..."
+    return cleaned
+
+
+def _extract_core_facts(message: Optional[str]) -> List[str]:
+    if not message:
+        return []
+
+    raw = message.strip()
+    lower = raw.lower()
+    facts: List[str] = []
+
+    explicit_prefixes = (
+        "记住",
+        "你记住",
+        "帮我记住",
+        "请记住",
+        "记一下",
+        "remember ",
+        "please remember ",
+    )
+    for prefix in explicit_prefixes:
+        if lower.startswith(prefix):
+            note = _clean_fact_text(raw[len(prefix):])
+            if note:
+                facts.append(f"主人特别要求记住：{note}")
+            break
+
+    direct_patterns = (
+        ("我喜欢", "主人喜欢"),
+        ("我不喜欢", "主人不喜欢"),
+        ("我讨厌", "主人讨厌"),
+        ("我偏好", "主人偏好"),
+        ("我常用", "主人常用"),
+        ("我主要用", "主人主要用"),
+        ("叫我", "主人希望被称呼为"),
+        ("我是", "主人说自己是"),
+    )
+    for prefix, label in direct_patterns:
+        if raw.startswith(prefix):
+            note = _clean_fact_text(raw[len(prefix):])
+            if note:
+                facts.append(f"{label}{note}")
+            break
+
+    english_patterns = (
+        ("i like ", "主人喜欢"),
+        ("i don't like ", "主人不喜欢"),
+        ("i prefer ", "主人偏好"),
+        ("i usually use ", "主人常用"),
+        ("call me ", "主人希望被称呼为"),
+        ("my name is ", "主人希望被称呼为"),
+    )
+    for prefix, label in english_patterns:
+        if lower.startswith(prefix):
+            note = _clean_fact_text(raw[len(prefix):])
+            if note:
+                facts.append(f"{label}{note}")
+            break
+
+    return list(dict.fromkeys(facts))
+
+
+def _project_summary(snapshot) -> str:
+    dirty = snapshot.staged_files + snapshot.unstaged_files + snapshot.untracked_files
+    latest = "暂无提交"
+    if snapshot.latest_commit is not None:
+        latest = f"{snapshot.latest_commit.short_hash} {snapshot.latest_commit.subject}"
+    return (
+        f"项目 {snapshot.repo_name}，分支 {snapshot.branch}，"
+        f"已暂存 {snapshot.staged_files}，未暂存 {snapshot.unstaged_files}，"
+        f"未跟踪 {snapshot.untracked_files}，脏文件 {dirty} 个，最近提交 {latest}。"
+    )
+
+
+def _project_fingerprint(snapshot) -> str:
+    commit_hash = snapshot.latest_commit.commit_hash if snapshot.latest_commit is not None else "-"
+    return (
+        f"{snapshot.repo_path}|{snapshot.branch}|{snapshot.staged_files}|"
+        f"{snapshot.unstaged_files}|{snapshot.untracked_files}|{commit_hash}"
+    )
+
+
+def _sync_project_context(pet: Pet, repo_path: str = ".", *, promote_change: bool = True) -> None:
+    try:
+        snapshot = inspect_repo_snapshot(repo_path)
+    except GitInspectionError:
+        pet.active_project_summary = ""
+        pet.active_project_path = ""
+        pet.active_project_fingerprint = ""
+        return
+
+    summary = _project_summary(snapshot)
+    fingerprint = _project_fingerprint(snapshot)
+    changed = fingerprint != pet.active_project_fingerprint
+    pet.active_project_summary = summary
+    pet.active_project_path = snapshot.repo_path
+    pet.active_project_fingerprint = fingerprint
+
+    if changed and promote_change:
+        _remember_project_memory(pet, summary)
 
 
 def _apply_talk_result(pet: Pet, result: TalkResult) -> list[str]:
@@ -153,12 +280,44 @@ def _apply_talk_result(pet: Pet, result: TalkResult) -> list[str]:
     return changes
 
 
+def _compact_changes_line(changes: List[str]) -> str:
+    if not changes:
+        return _("talk_effects_none")
+    return _("talk_effects_compact_prefix") + " " + " · ".join(changes)
+
+
+def _compact_text(value: str, limit: int = 92) -> str:
+    compact = " ".join(value.replace("\n", " ").split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: max(0, limit - 3)] + "..."
+
+
+def _compact_state_line(pet: Pet) -> str:
+    dominant_stat = max(pet.stats, key=pet.stats.get)
+    return _(
+        "talk_state_compact",
+        mood=_("mood_" + pet_mood(pet)),
+        hunger=pet.hunger,
+        happiness=pet.happiness,
+        energy=pet.energy,
+        trust=pet.trust,
+        dominant=_(f"stat_{dominant_stat.lower()}"),
+        dominant_value=pet.stats[dominant_stat],
+    )
+
+
+def _print_compact_state(pet: Pet) -> None:
+    console.print(f"[dim]{_compact_state_line(pet)}[/dim]")
+
+
 def _generate_interaction_comment(
     pet: Pet,
     interaction: str,
     detail: str,
     fallback: Callable[[Pet, str], InteractionComment],
 ) -> tuple[InteractionComment, bool]:
+    _sync_project_context(pet, promote_change=False)
     try:
         return generate_llm_interaction_comment(pet, interaction, detail), True
     except LLMError:
@@ -173,9 +332,12 @@ def _show_interaction_comment(
     title_key: str,
 ) -> None:
     title = _(title_key, name=pet.name)
-    if llm_used:
-        title = title + " [LLM]"
-    console.print(Panel(comment.reply, title=title, border_style=RARITY_COLORS[pet.rarity]))
+    source_label = _("reply_source_llm") if llm_used else _("reply_source_rules")
+    reply = comment.reply if llm_used else f"{_('rules_fallback_notice')} {comment.reply}"
+    console.print(
+        f"[{RARITY_COLORS[pet.rarity]}]{title} [{source_label}]：[/{RARITY_COLORS[pet.rarity]}] {_compact_text(reply)}"
+    )
+    _print_compact_state(pet)
 
 
 def _show_status(pet: Pet) -> None:
@@ -186,6 +348,31 @@ def _show_status(pet: Pet) -> None:
     console.print(grid)
     if pet.memories:
         console.print(Panel("\n".join("- " + memory for memory in pet.memories[-3:]), title=_("recent_memories_title"), border_style="dim"))
+
+
+def _show_memory(pet: Pet) -> None:
+    sections = []
+    if pet.core_memories:
+        sections.append(_("memory_core_title"))
+        sections.extend(f"- {item}" for item in pet.core_memories[-5:])
+    if pet.active_project_summary:
+        if sections:
+            sections.append("")
+        sections.append(_("memory_active_project_title"))
+        sections.append(pet.active_project_summary)
+    if pet.project_memories:
+        if sections:
+            sections.append("")
+        sections.append(_("memory_project_title"))
+        sections.extend(f"- {item}" for item in pet.project_memories[-5:])
+    if pet.recent_chats:
+        if sections:
+            sections.append("")
+        sections.append(_("memory_recent_chat_title"))
+        sections.extend(f"- {item}" for item in pet.recent_chats[-4:])
+    if not sections:
+        sections.append(_("memory_empty"))
+    console.print(Panel("\n".join(sections), title=_("memory_panel_title", name=pet.name), border_style="cyan"))
 
 
 def _show_buddy_help() -> None:
@@ -208,6 +395,8 @@ def _buddy_project_snapshot(repo_path: str = "."):
 def _shortcut_key_for_command(command: str) -> str:
     if command == "status":
         return "s"
+    if command == "memory":
+        return "m"
     if command.startswith("feed "):
         return "f"
     if command.startswith("talk"):
@@ -230,6 +419,7 @@ def _shortcut_key_for_command(command: str) -> str:
 def _static_buddy_aliases() -> Dict[str, str]:
     return {
         "s": "status",
+        "m": "memory",
         "f": "feed snack",
         "p": "play chaos",
         "t": "talk",
@@ -305,6 +495,9 @@ def _buddy_recommendations(pet: Pet) -> list[str]:
     else:
         recommendations.append(_("buddy_tip_llm_status"))
 
+    if pet.core_memories or pet.project_memories:
+        recommendations.append(_("buddy_tip_memory"))
+
     if pet.accessory == "none":
         recommendations.append(_("buddy_tip_dress"))
 
@@ -316,6 +509,7 @@ def _show_buddy_overview(pet: Pet) -> None:
     lines = [
         _("buddy_summary", mood=_("mood_" + pet_mood(pet)), hunger=pet.hunger, happiness=pet.happiness),
         _("buddy_llm_on", model=config.model) if config is not None else _("buddy_llm_off"),
+        _("buddy_memory_summary", core=len(pet.core_memories), project=len(pet.project_memories)),
     ]
     snapshot = _buddy_project_snapshot()
     if snapshot is not None:
@@ -342,6 +536,8 @@ def _show_buddy_overview(pet: Pet) -> None:
 
 def _refresh_buddy_overview() -> Pet:
     pet = _require_pet()
+    _sync_project_context(pet, promote_change=False)
+    save_pet(pet)
     _show_buddy_overview(pet)
     return pet
 
@@ -408,6 +604,10 @@ def _run_buddy_shell() -> None:
                 continue
             if command in ("status", "s"):
                 status()
+                pet = _refresh_buddy_overview()
+                continue
+            if command in ("memory", "mem", "m"):
+                memory()
                 pet = _refresh_buddy_overview()
                 continue
             if command in ("feed", "f"):
@@ -495,6 +695,12 @@ def hatch(
     if existing:
         pet.accessory = existing.accessory
         pet.memories = existing.memories[-4:] + [f"重新孵化成为 {pet.rarity} {pet.species}。"]
+        pet.recent_chats = existing.recent_chats[-4:]
+        pet.core_memories = existing.core_memories[-LONG_MEMORY_LIMIT:]
+        pet.project_memories = existing.project_memories[-LONG_MEMORY_LIMIT:]
+        pet.active_project_summary = existing.active_project_summary
+        pet.active_project_path = existing.active_project_path
+        pet.active_project_fingerprint = existing.active_project_fingerprint
     save_pet(pet)
 
     console.print(
@@ -512,6 +718,12 @@ def hatch(
 def status() -> None:
     """显示当前宠物及其状态。"""
     _show_status(_require_pet())
+
+
+@app.command()
+def memory() -> None:
+    """显示宠物当前的短期与长期记忆。"""
+    _show_memory(_require_pet())
 
 
 @app.command()
@@ -565,7 +777,6 @@ def play(activity: str = typer.Argument("chaos", help=_('play_activity_help'))) 
     _record_memory(pet, memory)
     save_pet(pet)
     _show_interaction_comment(pet, comment, llm_used=llm_used, title_key="play_reaction_title")
-    console.print(stats_table(pet))
 
 
 @app.command()
@@ -575,6 +786,7 @@ def talk(
 ) -> None:
     """让你的宠物回应你。"""
     pet = _require_pet()
+    _sync_project_context(pet)
     llm_used = False
     if use_llm:
         try:
@@ -592,17 +804,17 @@ def talk(
         memory = "使用 LLM 聊天。 " + memory
     _record_memory(pet, memory)
     _record_recent_chat(pet, message, result.reply, "LLM" if llm_used else "rules")
+    for fact in _extract_core_facts(message):
+        _remember_core_memory(pet, fact)
     save_pet(pet)
     animate_interaction(console, pet, "talk")
     title = f"{pet.name} 说"
-    if llm_used:
-        title = title + " [LLM]"
-    console.print(Panel(result.reply, title=title, border_style=RARITY_COLORS[pet.rarity]))
-    if changes:
-        console.print(Panel("\n".join("- " + item for item in changes), title=_("talk_effects_title"), border_style="cyan"))
-    else:
-        console.print(Panel(_("talk_effects_none"), title=_("talk_effects_title"), border_style="dim"))
-    console.print(stats_table(pet))
+    source_label = _("reply_source_llm") if llm_used else _("reply_source_rules")
+    title = title + f" [{source_label}]"
+    body = result.reply if llm_used else f"{_('rules_fallback_notice')}\n\n{result.reply}"
+    console.print(Panel(body, title=title, border_style=RARITY_COLORS[pet.rarity]))
+    console.print(f"[cyan]{_compact_changes_line(changes)}[/cyan]")
+    _print_compact_state(pet)
 
 
 @app.command(name="llm-status")
@@ -635,14 +847,9 @@ def checkin() -> None:
     _record_memory(pet, f"签到第 {pet.checkin_streak} 天。")
     save_pet(pet)
 
-    console.print(
-        Panel.fit(
-            _('checkin_message', name=pet.name, date=today.isoformat(), streak=pet.checkin_streak, stat=bonus_stat),
-            title=_('checkin_title'),
-            border_style=RARITY_COLORS[pet.rarity],
-        )
-    )
+    console.print(f"[green]{_('checkin_message', name=pet.name, date=today.isoformat(), streak=pet.checkin_streak, stat=bonus_stat)}[/green]")
     animate_interaction(console, pet, "checkin")
+    _print_compact_state(pet)
 
 
 @app.command()
@@ -651,6 +858,7 @@ def react(
 ) -> None:
     """让你的宠物对最新的 git 提交做出反应。"""
     pet = _require_pet()
+    _sync_project_context(pet, repo)
     try:
         commit = inspect_latest_commit(repo)
     except GitInspectionError as exc:
@@ -666,17 +874,19 @@ def react(
         pet.stats["DEBUGGING"] = _clamp(pet.stats["DEBUGGING"] + 2)
         pet.happiness = _clamp(pet.happiness + 5)
         _record_memory(pet, f"对提交 {commit.short_hash} 做出了反应。")
+        _remember_project_memory(pet, f"项目最近出现了提交 {commit.short_hash}：{commit.subject}")
         save_pet(pet)
         reward_note = _('commit_reward')
 
     summary = (
-        f"`{commit.short_hash}` by {commit.author}\n"
-        f"{commit.subject}\n"
-        f"Files {commit.files_changed}, +{commit.insertions}/-{commit.deletions}"
+        _("react_commit_summary", short_hash=commit.short_hash, author=commit.author, subject=commit.subject)
+        + " | "
+        + _("react_commit_stats", files=commit.files_changed, insertions=commit.insertions, deletions=commit.deletions)
     )
     animate_interaction(console, pet, "react")
-    console.print(Panel(summary, title=_('latest_commit_title'), border_style="blue"))
-    console.print(Panel(f"{line} {reward_note}", title=_('pet_reacts_title', name=pet.name), border_style=RARITY_COLORS[pet.rarity]))
+    console.print(f"[blue]{summary}[/blue]")
+    console.print(f"[{RARITY_COLORS[pet.rarity]}]{_('pet_reacts_title', name=pet.name)}：[/{RARITY_COLORS[pet.rarity]}] {_compact_text(line)} {reward_note}")
+    _print_compact_state(pet)
 
 
 @app.command()
@@ -692,14 +902,7 @@ def project(
         raise typer.Exit(code=1)
 
     dirty = snapshot.staged_files + snapshot.unstaged_files + snapshot.untracked_files
-    summary_lines = [
-        _("project_repo_line", repo=snapshot.repo_name, branch=snapshot.branch),
-        _("project_dirty_line", staged=snapshot.staged_files, unstaged=snapshot.unstaged_files, untracked=snapshot.untracked_files),
-    ]
-    if snapshot.latest_commit is not None:
-        summary_lines.append(
-            _("project_commit_line", short_hash=snapshot.latest_commit.short_hash, author=snapshot.latest_commit.author, subject=snapshot.latest_commit.subject)
-        )
+    _sync_project_context(pet, repo)
 
     pet.stats["DEBUGGING"] = _clamp(pet.stats["DEBUGGING"] + 1)
     if dirty == 0:
@@ -709,12 +912,16 @@ def project(
         pet.hunger = _clamp(pet.hunger + 1)
         reward_note = _("project_reward_dirty")
     _record_memory(pet, f"巡视了项目 {snapshot.repo_name}，分支 {snapshot.branch}，脏文件 {dirty} 个。")
+    _remember_project_memory(pet, _project_summary(snapshot))
     save_pet(pet)
 
     line = choose_repo_reaction(pet, snapshot)
     animate_interaction(console, pet, "react", cycles=1, speed=0.08)
-    console.print(Panel("\n".join(summary_lines), title=_("project_status_title"), border_style="blue"))
-    console.print(Panel(f"{line} {reward_note}", title=_("project_review_title", name=pet.name), border_style=RARITY_COLORS[pet.rarity]))
+    console.print(f"[blue]{_('project_snapshot_compact', repo=snapshot.repo_name, branch=snapshot.branch, staged=snapshot.staged_files, unstaged=snapshot.unstaged_files, untracked=snapshot.untracked_files)}[/blue]")
+    if snapshot.latest_commit is not None:
+        console.print(f"[blue]{_('project_latest_compact', short_hash=snapshot.latest_commit.short_hash, subject=snapshot.latest_commit.subject)}[/blue]")
+    console.print(f"[{RARITY_COLORS[pet.rarity]}]{_('project_review_title', name=pet.name)}：[/{RARITY_COLORS[pet.rarity]}] {_compact_text(line)} {reward_note}")
+    _print_compact_state(pet)
 
 
 @app.command()

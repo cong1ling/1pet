@@ -89,6 +89,49 @@ exit
 
 `1pet` 使用 OpenAI 兼容的 `POST /chat/completions` 接口。支持 OpenAI、Groq、Together AI 或本地模型。
 
+### 自动加载本地配置
+
+现在直接运行 `1pet` 也会自动尝试加载本地 LLM 配置，不需要再单独走 `run-1pet-llm.ps1`。
+
+支持的本地配置文件：
+
+- 当前目录或父目录中的 `1pet-llm.local.ps1`
+- 当前目录或父目录中的 `1pet-llm.local.env`
+- `ONEPET_HOME/llm.env`
+- `~/.1pet/llm.env`
+
+优先级规则：
+
+- 你当前 shell 里已经显式设置的环境变量优先，不会被本地文件覆盖
+- 离当前工作目录更近的本地文件优先
+
+推荐做法一：继续使用 PowerShell 文件
+
+```powershell
+$env:ONEPET_LLM_ENABLED = "1"
+$env:ONEPET_LLM_API_KEY = "sk-..."
+$env:ONEPET_LLM_MODEL = "gpt-4o-mini"
+```
+
+把上面内容放进项目根目录的 `1pet-llm.local.ps1`，之后直接运行：
+
+```bash
+1pet
+1pet talk "你好，小家伙！"
+```
+
+推荐做法二：使用更通用的 `.env` 风格文件
+
+```env
+ONEPET_LLM_ENABLED=1
+ONEPET_LLM_API_KEY=sk-...
+ONEPET_LLM_MODEL=gpt-4o-mini
+ONEPET_LLM_BASE_URL=https://api.openai.com/v1
+ONEPET_LLM_TIMEOUT=20
+```
+
+把它保存为 `1pet-llm.local.env` 或 `~/.1pet/llm.env` 即可。
+
 ### 环境变量
 
 | 环境变量 | 必需 | 说明 | 默认值 |

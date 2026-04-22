@@ -29,6 +29,11 @@ class Pet:
     last_interaction: str = ""
     memories: List[str] = field(default_factory=list)
     recent_chats: List[str] = field(default_factory=list)
+    core_memories: List[str] = field(default_factory=list)
+    project_memories: List[str] = field(default_factory=list)
+    active_project_summary: str = ""
+    active_project_path: str = ""
+    active_project_fingerprint: str = ""
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)
@@ -61,4 +66,9 @@ class Pet:
             last_interaction=str(payload.get("last_interaction", "")),
             memories=[str(item) for item in payload.get("memories", [])],
             recent_chats=[str(item) for item in payload.get("recent_chats", [])],
+            core_memories=[str(item) for item in payload.get("core_memories", [])],
+            project_memories=[str(item) for item in payload.get("project_memories", [])],
+            active_project_summary=str(payload.get("active_project_summary", "")),
+            active_project_path=str(payload.get("active_project_path", "")),
+            active_project_fingerprint=str(payload.get("active_project_fingerprint", "")),
         )

@@ -2,5 +2,6 @@
 __pycache__/
 *.pyc
 1pet-llm.local.ps1
+1pet-llm.local.env
 .1pet/
 src/1pet.egg-info/
